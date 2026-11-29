@@ -21,3 +21,6 @@ subscribers.json*
 *.diff.txt
 *.log
 monitoring.db*
+
+# LAN renewal check-in log (machine IDs + hashed IPs) -- live data
+lan-renewals.jsonl

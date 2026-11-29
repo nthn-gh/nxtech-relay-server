@@ -127,6 +127,65 @@ file on the VPS (e.g. a nightly `cp`/`sqlite3 .backup` into your existing
 backup rotation). `GET /health`'s `monitoringDbBytes` gives basic disk-usage
 visibility for that same rotation to watch.
 
+## LAN renewal (Host PCs fetch a signed LAN code)
+
+Each shop's Host PC calls the relay daily for a fresh signed LAN code. The
+relay signs with a **separate, LAN-only Ed25519 key** (created with the POS
+repo's `keygen-tool/generate-lan-relay-keys.js`; its public key + key id go
+into the app's `LAN_RELAY_PUBLIC_KEYS`). LAN is **not** part of the WebSocket
+gate: a `lan` object never lets a host open `/connect` — only
+`features.remote_access` / `features.mobile_data` do.
+
+**Per-subscriber record** (in `subscribers.json`, beside `features`, never inside it):
+`lan: { enabled, active_until: 'YYYY-MM-DD'|null, off_since: ISO|null, device_cap: 1-5 (default 3), note (≤200), last_checkin_at, last_token_id }`.
+No `lan` object = not subscribed to LAN.
+
+**`POST /lan/renew`** (public via nginx) — body `{ machineId, licenseKey?, currentTokenId? }`, JSON only, ≤4 KB.
+Rate-limited to 10/hour per machineId and 60/hour per IP (`LAN_RENEW_MACHINE_LIMIT`, `LAN_RENEW_IP_LIMIT`).
+If `licenseKey` is sent it must be a valid NXV2 key for that machineId (else 403); without it, machineId alone is accepted.
+
+| Situation | Status | Code ends |
+| --- | --- | --- |
+| on, `active_until` today or later | 200 `active` | end of `active_until` (Manila), but **at most 40 days after issue** — longer dates roll forward on later check-ins |
+| on, `active_until` passed | 200 `ended` | end of `active_until` (in the past) |
+| off | 200 `off` | end of the Manila day it was switched off (`off_since`, never moved later), or `active_until` if earlier |
+| on, no `active_until` | 409 `misconfigured` | no code |
+| no subscriber / no `lan` | 404 `not_subscribed` | no code |
+| signing key not loaded | 503 `unavailable` | no code (rest of the relay keeps working) |
+
+Codes are returned even when ended/off so a Host ("newest relay code wins")
+can be shortened. There is no extra grace on relay codes. "End of day" is
+23:59:59.999 Asia/Manila (e.g. `2026-12-31` → `2026-12-31T15:59:59.999Z`).
+
+**What OFF does**: the shop keeps LAN until the end of the day you switched it
+off (Manila); after that every check-in returns a code that has already ended.
+Switching OFF again never moves that date. Switching ON clears it.
+
+Every decided request appends one line to `lan-renewals.jsonl` (gitignored):
+`time, machineId, status, end, tokenId, ipHash` — never the license key or the code.
+`last_checkin_at` / `last_token_id` in `subscribers.json` are updated at most once per machine per hour.
+
+**Admin API** (loopback, same bearer token):
+
+| Method | Path | Body / query |
+| --- | --- | --- |
+| `GET` | `/lan` | — → every subscriber with `enabled, active_until, off_since, device_cap, note, last_checkin_at, state` (`active` / `ending_soon` ≤7 days / `ended` / `off` / `not_set`) |
+| `PATCH` | `/subscribers/:machineId/lan` | `{ enabled?, active_until?, device_cap?, note? }` — `enabled:true` needs `active_until` today or later and clears `off_since`; `enabled:false` sets `off_since` = now unless already set |
+| `GET` | `/lan/renewals?machineId=&limit=50` | last log entries |
+
+**CLI** (`nxtech.sh` on the VPS):
+
+```bash
+nxtech lan list
+nxtech lan on  <machineId> <YYYY-MM-DD> [cap]   # LAN until the end of that day (Manila)
+nxtech lan off <machineId>                     # ends at the end of today (Manila)
+nxtech lan log <machineId>                     # last 50 check-ins
+```
+
+Code format (for the POS app's verifier): `NXE1-<b64url(payload)>.<b64url(sig)>`,
+payload JSON keys in order `v(2), f('lan_access'), m, e, c, i, t, k(key id)`,
+signature = Ed25519 over `"NXTECH-LAN-ENTITLEMENT-V2\0"` + payload bytes. See `lanSigning.js`.
+
 ## Configuration
 
 Via environment variables:
@@ -141,6 +200,9 @@ Via environment variables:
 | `DASHBOARD_ORIGIN`   | *(none)*    | The dashboard website's origin, ONLY when it's served from a different origin than this relay (e.g. a staging frontend during development). Sent as `Access-Control-Allow-Origin` (with `Access-Control-Allow-Credentials: true`, required for the session cookie to work cross-origin) on every `/dashboard/*` response. The production deployment is same-origin (nginx serves the built SPA and reverse-proxies `/dashboard/*` to this same process), where this is moot — leave unset there. Never set to `*` (incompatible with credentialed requests regardless). |
 | `DASHBOARD_COOKIE_SECURE` | `true` | Whether the `dashboard_session` cookie gets the `Secure` attribute. Leave at the default for any real deployment (always HTTPS). Set to `false` only for a local/plain-HTTP test harness — a browser silently refuses to store a `Secure` cookie over plain HTTP, which would otherwise make the whole flow look broken in dev. |
 | `ADMIN_TOKEN`  | *(none)*    | Bearer token required on every admin API request except `/health`. **Effectively required**, not truly optional — if unset, the admin API logs a warning at startup and rejects every authenticated request with 401. |
+| `LAN_SIGNING_KEY_PATH` | *(none)* | Path to the LAN-only Ed25519 private key (PEM). If unset/unreadable/invalid the relay logs one line and `/lan/renew` answers 503; nothing else is affected. |
+| `LAN_RENEWALS_LOG_PATH` | `./lan-renewals.jsonl` | LAN check-in log. |
+| `LAN_RENEW_MACHINE_LIMIT` / `LAN_RENEW_IP_LIMIT` | `10` / `60` | `/lan/renew` requests per hour per machineId / per IP. |
 
 ## Run locally
 
@@ -197,50 +259,39 @@ verifying a freshly deployed relay.
 The app should connect to `wss://relay.example.com/connect` — TLS is terminated
 by nginx, which reverse-proxies to the Node process on `127.0.0.1:8787`.
 
-### 1. Install the app
+### 1. Where it runs (current production setup)
+
+- Code: a git checkout of this repo at **`/home/nxtech/relay-server`**, run as user **`nxtech`**.
+  Live data files (`subscribers.json`, `monitoring.db*`, `lan-renewals.jsonl`) sit in that
+  directory (the process's working directory) and are gitignored.
+- Service: systemd unit **`nxtech-relay`**, `WorkingDirectory=/home/nxtech/relay-server`,
+  `ExecStart=/usr/bin/node server.js`, with
+  **`EnvironmentFile=/etc/nxtech-relay/relay.env`** (holds `ADMIN_TOKEN`, `LAN_SIGNING_KEY_PATH`, …).
+  Check the live unit with `systemctl cat nxtech-relay` before changing it.
+- Admin API on `127.0.0.1:3001` (behind nginx + Cloudflare Access for the web UI);
+  `nxtech.sh` reads `ADMIN_TOKEN` from `relay.env` (needs sudo).
+
+### 2. LAN signing key
+
+Keep the LAN-only private key outside the repo, readable by the service user only:
 
 ```bash
-sudo mkdir -p /opt/nxtech-relay
-sudo cp -r relay-server/* /opt/nxtech-relay/
-cd /opt/nxtech-relay
-npm install --omit=dev
-sudo useradd --system --no-create-home --shell /usr/sbin/nologin nxtech-relay || true
-sudo chown -R nxtech-relay:nxtech-relay /opt/nxtech-relay
+sudo install -o root -g nxtech -m 0640 lan-relay-private.pem /etc/nxtech-relay/lan-relay-private.pem
+echo 'LAN_SIGNING_KEY_PATH=/etc/nxtech-relay/lan-relay-private.pem' | sudo tee -a /etc/nxtech-relay/relay.env
 ```
 
-### 2. systemd unit — `/etc/systemd/system/nxtech-relay.service`
+On start the log shows `[lan] LAN signing ready, key id <id>` — that id must match
+the one in the POS app's `LAN_RELAY_PUBLIC_KEYS`.
 
-```ini
-[Unit]
-Description=NXTech POS Pro Remote Access Relay
-After=network.target
-
-[Service]
-Type=simple
-User=nxtech-relay
-WorkingDirectory=/opt/nxtech-relay
-Environment=PORT=8787
-Environment=HOST=127.0.0.1
-ExecStart=/usr/bin/node /opt/nxtech-relay/server.js
-Restart=always
-RestartSec=3
-# Hardening
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-
-[Install]
-WantedBy=multi-user.target
-```
-
-> Note `HOST=127.0.0.1` — the Node process only listens on localhost; nginx is
-> the only thing exposed publicly.
+### Deploy an update
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now nxtech-relay
-sudo systemctl status nxtech-relay
+# on the VPS, as nxtech
+cd /home/nxtech/relay-server
+git pull
+npm install --omit=dev      # only when package.json changed
+sudo systemctl restart nxtech-relay
+sudo journalctl -u nxtech-relay -n 30 --no-pager
 ```
 
 ### 3. nginx reverse proxy — `/etc/nginx/sites-available/nxtech-relay`
@@ -317,4 +368,8 @@ curl https://relay.example.com/health
 - `licenseVerify.js` — ports the app's NXV2 (Ed25519) license signature verification. Public key only; NXV2 keys only (legacy v1 keys are rejected — see the file header for why).
 - `sync.js` — app-facing Remote Monitoring API: register/push/pairing-code/sessions. Every route derives `shop_id` from the authenticated `sync_token`, never from the request.
 - `dashboard.js` — browser-facing Remote Monitoring API: claim a code, read a shop's snapshot data. Every route derives `shop_id` from the authenticated `dashboard_session` HttpOnly cookie, re-validated live on every request.
+- `lanSigning.js` — loads the LAN-only Ed25519 key from `LAN_SIGNING_KEY_PATH`, self-tests it, signs NXE1 v2 LAN codes.
+- `lanPolicy.js` — pure LAN date rules (Manila end of day, 40-day cap, OFF/ended/active) and admin PATCH validation.
+- `lanRenew.js` — `POST /lan/renew` handler and the `lan-renewals.jsonl` log.
+- `test-lan-renew.mjs` — LAN tests (`node test-lan-renew.mjs`; temp dir, temp key, localhost only).
 - `package.json` — depends on `ws` and `better-sqlite3`.

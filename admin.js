@@ -23,11 +23,21 @@
  *                                          each has `resume_builder_enabled`)
  *   PATCH  /shops/:id                   -> body { active: boolean } -- toggles resume_builder_enabled
  *                                          { ok: true, id, active } | 400 { ok:false, error } | 404 { ok:false }
+ *   GET    /lan                         -> { lan: [{ machineId, label, enabled, active_until, off_since, device_cap,
+ *                                          note, last_checkin_at, state }], serverTime }
+ *                                          state = active | ending_soon (<= 7 days) | ended | off | not_set
+ *   PATCH  /subscribers/:machineId/lan  -> body { enabled?, active_until?, device_cap?, note? }
+ *                                          { ok: true, machineId, lan, state } | 400 { ok:false, error } | 404
+ *                                          enabled:true clears off_since and needs active_until today-or-later;
+ *                                          enabled:false sets off_since = now unless already set.
+ *   GET    /lan/renewals?machineId=&limit=50 -> { renewals: [...] } (last entries of lan-renewals.jsonl)
  */
 
 import http from 'http'
-import { addOrUpdate, setActive, remove, listAll, KNOWN_FEATURES } from './subscribers.js'
+import { addOrUpdate, setActive, remove, listAll, KNOWN_FEATURES, listAllWithLan, updateLan } from './subscribers.js'
 import { listPremiumShops, setResumeBuilderEnabled } from './db.js'
+import { applyLanPatch, computeAdminState, isMachineId } from './lanPolicy.js'
+import { readRenewals } from './lanRenew.js'
 
 const ADMIN_PORT = Number(process.env.ADMIN_PORT || 3001)
 const ADMIN_HOST = '127.0.0.1'
@@ -141,6 +151,61 @@ const adminServer = http.createServer(async (req, res) => {
     const subscriber = addOrUpdate({ machineId, label, features: validation.features, notes })
     log(`[admin] upsert subscriber machineId=${machineId} features=${JSON.stringify(subscriber.features)}`)
     return sendJson(res, 200, { ok: true, subscriber })
+  }
+
+  // GET /lan  -- every subscriber with its LAN status
+  if (req.method === 'GET' && pathname === '/lan') {
+    const now = Date.now()
+    const lan = listAllWithLan().map((s) => ({
+      machineId: s.machineId,
+      label: s.label,
+      enabled: s.lan ? s.lan.enabled : false,
+      active_until: s.lan ? s.lan.active_until : null,
+      off_since: s.lan ? s.lan.off_since : null,
+      device_cap: s.lan ? s.lan.device_cap : null,
+      note: s.lan ? s.lan.note : '',
+      last_checkin_at: s.lan ? s.lan.last_checkin_at : null,
+      state: computeAdminState(s.lan, now)
+    }))
+    return sendJson(res, 200, { lan, serverTime: new Date(now).toISOString() })
+  }
+
+  // GET /lan/renewals?machineId=&limit=50
+  if (req.method === 'GET' && pathname === '/lan/renewals') {
+    const machineId = parsed.searchParams.get('machineId') || ''
+    if (machineId && !isMachineId(machineId)) {
+      return sendJson(res, 400, { ok: false, error: 'machineId must be 16 hex characters' })
+    }
+    const limitParam = parsed.searchParams.get('limit')
+    const limit = limitParam === null ? 50 : Number(limitParam)
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+      return sendJson(res, 400, { ok: false, error: 'limit must be a whole number from 1 to 1000' })
+    }
+    return sendJson(res, 200, { renewals: readRenewals({ machineId: machineId || undefined, limit }) })
+  }
+
+  // PATCH /subscribers/:machineId/lan  body { enabled?, active_until?, device_cap?, note? }
+  if (req.method === 'PATCH' && pathname.startsWith('/subscribers/') && pathname.endsWith('/lan')) {
+    const machineId = decodeURIComponent(pathname.slice('/subscribers/'.length, -'/lan'.length))
+    let body
+    try {
+      body = await readJsonBody(req)
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message })
+    }
+    const now = Date.now()
+    const result = updateLan(machineId, (current) => applyLanPatch(current, body, now))
+    if (!result.found) {
+      return sendJson(res, 404, { ok: false, error: 'Not found' })
+    }
+    if (!result.ok) {
+      return sendJson(res, 400, { ok: false, error: result.error })
+    }
+    log(
+      `[admin] lan machineId=${machineId} enabled=${result.lan.enabled} active_until=${result.lan.active_until} ` +
+        `off_since=${result.lan.off_since} device_cap=${result.lan.device_cap}`
+    )
+    return sendJson(res, 200, { ok: true, machineId, lan: result.lan, state: computeAdminState(result.lan, now) })
   }
 
   // PATCH /subscribers/:machineId

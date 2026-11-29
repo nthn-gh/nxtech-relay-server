@@ -37,6 +37,8 @@
  *        proxy pattern as /track (see pendingPointsRequests below), plus an
  *        IP+code rate limit (rateLimiter.js) since this endpoint has no
  *        other access control — a phone number alone is not a secret.
+ *   POST /lan/renew                         -> signed LAN code (NXE1 v2) for a
+ *        Host PC, see lanRenew.js. Not part of the WS gate.
  */
 
 import http from 'http'
@@ -55,6 +57,7 @@ import {
 } from './sync.js'
 import { handleDashboardClaim, handleDashboardEntityList, handleDashboardOptions, handleDashboardForget, handleDashboardSessionsList } from './dashboard.js'
 import { handleResumeGenerate } from './resume.js'
+import { handleLanRenew } from './lanRenew.js'
 
 const PORT = Number(process.env.PORT || process.env.RELAY_PORT || 8787)
 const HOST = process.env.HOST || '0.0.0.0'
@@ -227,6 +230,16 @@ const server = http.createServer((req, res) => {
   // ---------------------------------------------------------------------
   if (req.method === 'POST' && req.url.startsWith('/resume/generate')) {
     handleResumeGenerate(req, res)
+    return
+  }
+
+  // ---------------------------------------------------------------------
+  // LAN auto-renewal (lanRenew.js): Host PCs fetch a fresh signed LAN code.
+  // Independent of the WebSocket subscription gate below -- LAN is never a
+  // reason to allow a /connect upgrade.
+  // ---------------------------------------------------------------------
+  if (req.method === 'POST' && req.url.split('?')[0] === '/lan/renew') {
+    handleLanRenew(req, res)
     return
   }
 

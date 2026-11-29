@@ -9,7 +9,8 @@
  *
  * The relay itself stays stateless — this module only gates the upgrade. The
  * on-disk format is { "subscribers": [ ... ] }; each entry looks like:
- *   { machineId, label, features: { remote_access, mobile_data }, notes, addedAt }
+ *   { machineId, label, features: { remote_access, mobile_data }, notes, addedAt, lan? }
+ * (`lan` is the optional LAN renewal record -- see the LAN section below.)
  *
  * Everything here is intentionally synchronous and crash-proof: the relay
  * must never fall over because the whitelist file is missing or malformed.
@@ -17,6 +18,7 @@
 
 import fs from 'fs'
 import path from 'path'
+import { normalizeLan } from './lanPolicy.js'
 
 const subscribersFile = path.join(process.cwd(), 'subscribers.json')
 
@@ -181,4 +183,70 @@ export function remove(machineId) {
 // Returns the full subscriber array.
 export function listAll() {
   return loadSubscribers()
+}
+
+// ---------------------------------------------------------------------------
+// LAN entitlement (per-subscriber `lan` object, see lanPolicy.js).
+//
+// Deliberately NOT a KNOWN_FEATURES entry: `lan` never touches `features`,
+// so isActive() -- the WebSocket gate -- is unaffected by anything here.
+// A missing `lan` object means "not subscribed to LAN".
+//
+// Write serialization: admin.js runs in this same Node process, and every
+// function below does its whole read-modify-write synchronously (readFileSync
+// -> mutate -> temp file + renameSync). The event loop cannot interleave two
+// synchronous blocks, so an admin edit and a check-in can never clobber each
+// other. Keep these synchronous.
+// ---------------------------------------------------------------------------
+
+const LAN_CHECKIN_WRITE_INTERVAL_MS = 60 * 60 * 1000
+
+function sameMachine(a, b) {
+  return String(a || '').toUpperCase() === String(b || '').toUpperCase()
+}
+
+/** Subscriber entry (case-insensitive machineId match) with lan normalized, or null. */
+export function getSubscriberWithLan(machineId) {
+  if (!machineId) return null
+  const entry = loadSubscribers().find((s) => sameMachine(s.machineId, machineId))
+  if (!entry) return null
+  return { ...entry, lan: normalizeLan(entry.lan) }
+}
+
+/** Every subscriber, each with `lan` normalized (null = not subscribed). */
+export function listAllWithLan() {
+  return loadSubscribers().map((s) => ({ ...s, lan: normalizeLan(s.lan) }))
+}
+
+/**
+ * Runs `updater(currentLanOrNull)` -> { ok, lan } | { ok:false, error } and
+ * persists the new lan. Returns { found:false } | the updater's result.
+ */
+export function updateLan(machineId, updater) {
+  const list = loadSubscribers()
+  const entry = list.find((s) => sameMachine(s.machineId, machineId))
+  if (!entry) return { found: false }
+  const result = updater(normalizeLan(entry.lan))
+  if (!result || !result.ok) return { found: true, ...result }
+  entry.lan = normalizeLan(result.lan)
+  saveSubscribers(list)
+  return { found: true, ok: true, lan: entry.lan }
+}
+
+/**
+ * Records a successful LAN check-in, writing at most once per machine per
+ * hour (avoids rewriting subscribers.json on every renewal). Returns true if
+ * it wrote.
+ */
+export function recordLanCheckin(machineId, { atIso, tokenId }) {
+  const list = loadSubscribers()
+  const entry = list.find((s) => sameMachine(s.machineId, machineId))
+  if (!entry) return false
+  const lan = normalizeLan(entry.lan)
+  if (!lan) return false
+  const last = lan.last_checkin_at ? Date.parse(lan.last_checkin_at) : NaN
+  if (Number.isFinite(last) && Date.parse(atIso) - last < LAN_CHECKIN_WRITE_INTERVAL_MS) return false
+  entry.lan = { ...lan, last_checkin_at: atIso, last_token_id: tokenId }
+  saveSubscribers(list)
+  return true
 }
