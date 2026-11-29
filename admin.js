@@ -19,10 +19,15 @@
  *   PATCH  /subscribers/:machineId      -> body { feature: 'remote_access'|'mobile_data', active }
  *                                          { ok: true, machineId, feature, active } | 400 { ok:false, error } | 404 { ok:false }
  *   DELETE /subscribers/:machineId      -> { ok: true } | 404 { ok:false }
+ *   GET    /shops                       -> { shops: [...] }  (Premium shops only, from the monitoring DB;
+ *                                          each has `resume_builder_enabled`)
+ *   PATCH  /shops/:id                   -> body { active: boolean } -- toggles resume_builder_enabled
+ *                                          { ok: true, id, active } | 400 { ok:false, error } | 404 { ok:false }
  */
 
 import http from 'http'
 import { addOrUpdate, setActive, remove, listAll, KNOWN_FEATURES } from './subscribers.js'
+import { listPremiumShops, setResumeBuilderEnabled } from './db.js'
 
 const ADMIN_PORT = Number(process.env.ADMIN_PORT || 3001)
 const ADMIN_HOST = '127.0.0.1'
@@ -171,6 +176,35 @@ const adminServer = http.createServer(async (req, res) => {
     }
     log(`[admin] remove machineId=${machineId}`)
     return sendJson(res, 200, { ok: true })
+  }
+
+  // GET /shops  (Premium shops, for the resume-builder kill switch)
+  if (req.method === 'GET' && pathname === '/shops') {
+    return sendJson(res, 200, { shops: listPremiumShops() })
+  }
+
+  // PATCH /shops/:id  body { active: boolean }
+  if (req.method === 'PATCH' && pathname.startsWith('/shops/')) {
+    const idParam = pathname.slice('/shops/'.length)
+    const shopId = Number(idParam)
+    if (!Number.isInteger(shopId) || shopId <= 0) {
+      return sendJson(res, 400, { ok: false, error: 'shop id must be a positive integer' })
+    }
+    let body
+    try {
+      body = await readJsonBody(req)
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message })
+    }
+    if (typeof body.active !== 'boolean') {
+      return sendJson(res, 400, { ok: false, error: 'active must be a boolean' })
+    }
+    const found = setResumeBuilderEnabled(shopId, body.active)
+    if (!found) {
+      return sendJson(res, 404, { ok: false, error: 'Not found' })
+    }
+    log(`[admin] setResumeBuilderEnabled shopId=${shopId} active=${body.active}`)
+    return sendJson(res, 200, { ok: true, id: shopId, active: body.active })
   }
 
   return sendJson(res, 404, { ok: false, error: 'Not found' })

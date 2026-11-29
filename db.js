@@ -43,6 +43,7 @@ db.exec(`
     machine_id TEXT NOT NULL,
     shop_name TEXT,
     tier TEXT NOT NULL,
+    resume_builder_enabled INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     last_seen_at TEXT
   );
@@ -210,6 +211,26 @@ function migrateShopsTableToLicenseKeyHash() {
 
 migrateShopsTableToLicenseKeyHash()
 
+// ---------------------------------------------------------------------------
+// Migration: shops.resume_builder_enabled kill-switch column.
+//
+// Added Sep 2026 alongside the admin toggle UI. Defaults to 1 (enabled) so
+// every existing Premium shop keeps working exactly as before this shipped
+// -- this is a manual override an operator flips OFF for one specific shop
+// (abuse, cost control, non-payment for this addon specifically), not a
+// separate entitlement customers opt into. Idempotent, same pattern as the
+// migration above.
+// ---------------------------------------------------------------------------
+function migrateShopsAddResumeBuilderEnabled() {
+  const columns = db.prepare('PRAGMA table_info(shops)').all()
+  if (columns.some((c) => c.name === 'resume_builder_enabled')) return // already migrated
+  console.log('[db] migrating shops table: adding resume_builder_enabled column')
+  db.exec('ALTER TABLE shops ADD COLUMN resume_builder_enabled INTEGER NOT NULL DEFAULT 1;')
+  console.log('[db] resume_builder_enabled column added')
+}
+
+migrateShopsAddResumeBuilderEnabled()
+
 export function nowIso() {
   return new Date().toISOString()
 }
@@ -240,4 +261,22 @@ export function pruneOldSnapshots(retentionMs = RETENTION_MS) {
   const cutoff = new Date(Date.now() - retentionMs).toISOString()
   const result = db.prepare('DELETE FROM snapshots WHERE updated_at < ?').run(cutoff)
   return result.changes
+}
+
+// Premium shops list + resume-builder kill switch, for the admin toggle UI.
+// Only tier === 'premium' shops are relevant here -- a non-premium shop can
+// never reach resume.js's handler regardless of this flag, so listing them
+// would just be noise on the admin page.
+export function listPremiumShops() {
+  return db.prepare(
+    `SELECT id, shop_name, tier, machine_id, resume_builder_enabled, created_at, last_seen_at
+     FROM shops WHERE tier = 'premium' ORDER BY shop_name COLLATE NOCASE`
+  ).all()
+}
+
+export function setResumeBuilderEnabled(shopId, enabled) {
+  const result = db
+    .prepare('UPDATE shops SET resume_builder_enabled = ? WHERE id = ?')
+    .run(enabled ? 1 : 0, shopId)
+  return result.changes > 0
 }

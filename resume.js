@@ -57,9 +57,12 @@ export async function handleResumeGenerate(req, res) {
   const shop = resolveShopFromSyncToken(req)
   if (!shop) return sendJson(res, 401, { ok: false, error: 'Invalid or revoked sync token.' })
 
-  const shopRow = db.prepare('SELECT tier FROM shops WHERE id = ?').get(shop.shop_id)
+  const shopRow = db.prepare('SELECT tier, resume_builder_enabled FROM shops WHERE id = ?').get(shop.shop_id)
   if (!shopRow || shopRow.tier !== 'premium') {
     return sendJson(res, 403, { ok: false, error: 'AI resume generation is a Premium feature.' })
+  }
+  if (shopRow.resume_builder_enabled === 0) {
+    return sendJson(res, 403, { ok: false, error: 'Resume generation has been disabled for this shop. Contact support.' })
   }
 
   let body
