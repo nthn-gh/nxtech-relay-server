@@ -14,3 +14,10 @@ node_modules/
 monitoring.db
 monitoring.db-wal
 monitoring.db-shm
+
+# Never track backups, diffs, logs or live data
+subscribers.json*
+*.backup*
+*.diff.txt
+*.log
+monitoring.db*
