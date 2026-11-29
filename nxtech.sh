@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Load ADMIN_TOKEN from systemd service environment
-ADMIN_TOKEN=$(grep 'ADMIN_TOKEN' /etc/systemd/system/nxtech-relay.service | cut -d'=' -f3)
+ADMIN_TOKEN=$(sudo grep -E '^ADMIN_TOKEN=' /etc/nxtech-relay/relay.env | cut -d'=' -f2-)
 BASE_URL="http://localhost:3001"
 
 show_help() {
