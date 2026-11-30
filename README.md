@@ -358,6 +358,38 @@ Then verify end-to-end:
 curl https://relay.example.com/health
 ```
 
+## Admin web
+
+The admin page at `admin.nxtech.online` (behind Cloudflare Access) is one static
+file, kept in this repo at **`admin-web/index.html`** — vanilla JS, no build step,
+no CDN. It calls `fetch('/api/…')` with only `Content-Type`; nginx proxies
+`/api/` to the admin API on `127.0.0.1:3001` and adds the admin token itself.
+The page never contains or asks for a token.
+
+Each client card has Remote Access / Mobile Data toggles and a **LAN (Same Wi-Fi)**
+section: status badge, "Active until" date (+1/+3/+6/+12 months from the later
+of today and the current date), device cap, note, Turn on / Save, Turn off (LAN
+ends 11:59 PM Manila that night), last check-in and the check-in log. All dates
+are shown in Asia/Manila.
+
+Test (no browser needed): `node test-admin-web.mjs`
+
+Deploy on the VPS (after `git pull` in `/home/nxtech/relay-server`):
+
+```bash
+sudo cp /var/www/admin.nxtech.online/index.html /var/www/admin.nxtech.online/index.html.bak-$(date +%Y%m%d)
+sudo cp /home/nxtech/relay-server/admin-web/index.html /var/www/admin.nxtech.online/index.html
+```
+
+Rollback — copy the backup back (use the date of the backup you made):
+
+```bash
+ls /var/www/admin.nxtech.online/index.html.bak-*
+sudo cp /var/www/admin.nxtech.online/index.html.bak-YYYYMMDD /var/www/admin.nxtech.online/index.html
+```
+
+No nginx reload or relay restart is needed for either; hard-refresh the page.
+
 ## Files
 
 - `server.js` — the relay (HTTP `/health` + WS `/connect`, heartbeat, pairing, per-feature subscription gate).
@@ -371,5 +403,7 @@ curl https://relay.example.com/health
 - `lanSigning.js` — loads the LAN-only Ed25519 key from `LAN_SIGNING_KEY_PATH`, self-tests it, signs NXE1 v2 LAN codes.
 - `lanPolicy.js` — pure LAN date rules (Manila end of day, 40-day cap, OFF/ended/active) and admin PATCH validation.
 - `lanRenew.js` — `POST /lan/renew` handler and the `lan-renewals.jsonl` log.
+- `admin-web/index.html` — the admin web page served at `admin.nxtech.online` (see "Admin web").
+- `test-admin-web.mjs` — admin page tests (`node test-admin-web.mjs`; node:vm with a fake DOM, no browser).
 - `test-lan-renew.mjs` — LAN tests (`node test-lan-renew.mjs`; temp dir, temp key, localhost only).
 - `package.json` — depends on `ws` and `better-sqlite3`.
