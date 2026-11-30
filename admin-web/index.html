@@ -58,6 +58,32 @@
   .section-sub{font-size:13px;color:var(--muted);margin:0 0 14px}
   .badge{display:inline-block;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.03em;padding:2px 8px;border-radius:999px;background:rgba(59,130,246,.15);color:var(--accent-2)}
   .lastseen{font-size:12px;color:var(--muted)}
+  /* LAN (Same Wi-Fi) section inside each client card */
+  .lan{margin-top:14px;padding-top:14px;border-top:1px solid var(--border)}
+  .lan-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .lan-head .feature-name{min-width:0;font-weight:600;color:var(--text)}
+  .lan-sub{font-size:13px;color:var(--muted)}
+  .lan-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .lan-field{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+  .lan input[type=date],.lan select{background:var(--panel-2);border:1px solid var(--border);color:var(--text);padding:7px 10px;border-radius:8px;font-size:14px;outline:none;color-scheme:dark;font-family:inherit}
+  .lan input[type=date]:focus,.lan select:focus{border-color:var(--accent)}
+  .lan input[type=text]{flex:1;min-width:200px;padding:7px 12px}
+  .lan input:disabled,.lan select:disabled{opacity:.5}
+  .lan button.small{padding:6px 10px;font-size:13px}
+  .lan-msg{font-size:13px;margin-top:8px}
+  .lan-msg.error{color:var(--red)}
+  .lan-msg.ok{color:var(--green)}
+  .lan-log{margin-top:10px;overflow-x:auto}
+  .lan-log table{width:100%;border-collapse:collapse;font-size:12px}
+  .lan-log th,.lan-log td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);white-space:nowrap}
+  .lan-log th{color:var(--muted);font-weight:500}
+  .lan-log .tok{font-family:ui-monospace,Menlo,Consolas,monospace}
+  .lan-log .muted{color:var(--muted);font-size:13px;padding:6px 0}
+  .badge.lan-active{background:rgba(34,197,94,.15);color:var(--green)}
+  .badge.lan-soon{background:rgba(245,158,11,.15);color:var(--amber)}
+  .badge.lan-ended{background:rgba(239,68,68,.15);color:var(--red)}
+  .badge.lan-off{background:rgba(142,160,196,.15);color:var(--muted)}
+  .badge.lan-notset{background:transparent;color:var(--muted);border:1px dashed var(--border)}
 </style>
 </head>
 <body>
@@ -97,6 +123,277 @@
 </div>
 
 <div class="toast" id="toast"></div>
+
+<script id="lan-helpers">
+// --- Pure helpers: no DOM, no fetch, no clock reads (time is passed in).
+// test-admin-web.mjs extracts this script block and runs it in node:vm.
+// Dates: Asia/Manila is UTC+8 with no DST, so Manila wall time = UTC + 8 h.
+const LAN_MANILA_OFFSET_MS = 8 * 3600000;
+const LAN_DAY_MS = 86400000;
+const LAN_MAX_DATE = '2099-12-31';
+const LAN_MAX_NOTE = 200;
+const LAN_MAX_CAP = 5;
+const LAN_DEFAULT_CAP = 3;
+const LAN_QUICK_MONTHS = [1, 3, 6, 12];
+const LAN_MONTH_NAMES = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const LAN_BADGES = {
+  active:      { text: 'Active',      cls: 'lan-active' },
+  ending_soon: { text: 'Ending soon', cls: 'lan-soon' },
+  ended:       { text: 'Ended',       cls: 'lan-ended' },
+  off:         { text: 'Off',         cls: 'lan-off' },
+  not_set:     { text: 'Not set',     cls: 'lan-notset' },
+};
+const LAN_LOG_STATUS = {
+  active: 'Active',
+  ended: 'Ended',
+  off: 'Off',
+  forbidden: 'Rejected (license)',
+  not_subscribed: 'Not subscribed',
+  misconfigured: 'No end date set',
+};
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function lanPad(n) { return (n < 10 ? '0' : '') + n; }
+
+/** True for a real calendar date 'YYYY-MM-DD'. */
+function lanIsDate(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const ms = Date.parse(s + 'T00:00:00.000Z');
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === s;
+}
+
+/** Manila calendar date 'YYYY-MM-DD' of an epoch-ms instant. */
+function manilaDateOf(ms) {
+  return new Date(ms + LAN_MANILA_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/** dateStr + n calendar months; day clamped to the month's last day (Jan 31 + 1 -> Feb 28/29). */
+function lanAddMonths(dateStr, n) {
+  const y = Number(dateStr.slice(0, 4));
+  const m = Number(dateStr.slice(5, 7)) - 1;
+  const d = Number(dateStr.slice(8, 10));
+  const total = y * 12 + m + n;
+  const ny = Math.floor(total / 12);
+  const nm = total - ny * 12;
+  const lastDay = new Date(Date.UTC(ny, nm + 1, 0)).getUTCDate();
+  return ny + '-' + lanPad(nm + 1) + '-' + lanPad(Math.min(d, lastDay));
+}
+
+/** Quick-extend: n months from max(today, current active_until). */
+function lanExtend(currentUntil, today, n) {
+  const base = (lanIsDate(currentUntil) && currentUntil > today) ? currentUntil : today;
+  return lanAddMonths(base, n);
+}
+
+/** Whole Manila days from today to dateStr (0 = ends tonight, negative = passed). */
+function lanDaysLeft(dateStr, today) {
+  return Math.round((Date.parse(dateStr + 'T00:00:00.000Z') - Date.parse(today + 'T00:00:00.000Z')) / LAN_DAY_MS);
+}
+
+/** 'YYYY-MM-DD' -> 'Dec 31, 2026' (a calendar date, no time-zone shift). */
+function lanFmtDate(dateStr) {
+  if (!lanIsDate(dateStr)) return '';
+  return LAN_MONTH_NAMES[Number(dateStr.slice(5, 7)) - 1] + ' ' + Number(dateStr.slice(8, 10)) + ', ' + dateStr.slice(0, 4);
+}
+
+/** ISO instant -> Manila 'Dec 1, 2026, 3:05 PM'. '' when not a valid instant. */
+function lanFmtDateTime(iso) {
+  const ms = typeof iso === 'string' ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(ms)) return '';
+  const t = new Date(ms + LAN_MANILA_OFFSET_MS);
+  const h = t.getUTCHours();
+  return LAN_MONTH_NAMES[t.getUTCMonth()] + ' ' + t.getUTCDate() + ', ' + t.getUTCFullYear() + ', ' +
+    ((h % 12) || 12) + ':' + lanPad(t.getUTCMinutes()) + ' ' + (h < 12 ? 'AM' : 'PM');
+}
+
+/** 'never' / 'just now' / '5 min ago' / '2 h ago' / '3 days ago' / a Manila date. */
+function lanFmtAgo(iso, nowMs) {
+  const ms = typeof iso === 'string' ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(ms)) return 'never';
+  const diff = nowMs - ms;
+  if (diff < 60000) return 'just now';
+  if (diff < 3600000) return Math.floor(diff / 60000) + ' min ago';
+  if (diff < LAN_DAY_MS) return Math.floor(diff / 3600000) + ' h ago';
+  const days = Math.floor(diff / LAN_DAY_MS);
+  if (days < 60) return days + (days === 1 ? ' day ago' : ' days ago');
+  return 'on ' + lanFmtDate(manilaDateOf(ms));
+}
+
+function lanBadge(state) {
+  return LAN_BADGES[state] || LAN_BADGES.not_set;
+}
+
+/** One plain-text line under the badge explaining the state. */
+function lanStateText(entry, nowMs) {
+  const today = manilaDateOf(nowMs);
+  const until = lanIsDate(entry.active_until) ? entry.active_until : null;
+  if (entry.state === 'active' || entry.state === 'ending_soon') {
+    const left = until ? lanDaysLeft(until, today) : 0;
+    if (left <= 0) return 'Ends tonight at 11:59 PM';
+    return (entry.state === 'active' ? 'Until ' : 'Ends ') + lanFmtDate(until) + ' · ' + left + (left === 1 ? ' day left' : ' days left');
+  }
+  if (entry.state === 'ended') {
+    return until ? 'Ended ' + lanFmtDate(until) + ' — pick a new date and turn on' : 'Ended';
+  }
+  if (entry.state === 'off') {
+    if (until && until < today) return 'Off · ended ' + lanFmtDate(until);
+    const offMs = typeof entry.off_since === 'string' ? Date.parse(entry.off_since) : NaN;
+    if (!Number.isFinite(offMs)) return 'Off';
+    const offDay = manilaDateOf(offMs);
+    if (offDay === today) return 'Turned off today — works until 11:59 PM tonight';
+    return 'Off since ' + lanFmtDate(offDay);
+  }
+  return entry.enabled ? 'On, but has no end date — pick a date and Save' : 'Not set up — pick a date and turn on';
+}
+
+/** Turns API / network error text into plain words for the inline message. */
+function lanFriendlyError(msg) {
+  const m = String(msg || '');
+  if (/today or later/i.test(m)) return 'Pick a date from today onward.';
+  if (/active_until \(YYYY-MM-DD\) is required/i.test(m)) return 'Pick an "Active until" date first.';
+  if (/active_until must be a real date/i.test(m)) return "That date isn't valid. Pick one from the calendar (no later than Dec 31, 2099).";
+  if (/device_cap/i.test(m)) return 'Devices must be a number from 1 to 5.';
+  if (/note must be/i.test(m)) return 'The note is too long. Keep it to 200 characters.';
+  if (/machineId must be/i.test(m)) return "This machine ID isn't 16 characters, so it has no LAN check-in log.";
+  if (/^not found$/i.test(m) || /HTTP 404/.test(m)) return 'This client was not found on the server. Reload the page.';
+  if (/unauthorized|HTTP 401|HTTP 403/i.test(m)) return 'The server refused the request. Reload the page to sign in again.';
+  if (/failed to fetch|networkerror|load failed|network request failed|unexpected reply/i.test(m)) return "Couldn't reach the server. Check the connection or reload the page.";
+  if (/HTTP 5\d\d/.test(m)) return 'The server had a problem (' + m + '). Try again in a moment.';
+  return m || 'Something went wrong. Try again.';
+}
+
+/** Form values shown when the admin hasn't edited anything. */
+function lanDraftFromEntry(entry) {
+  const cap = Number(entry.device_cap);
+  return {
+    date: lanIsDate(entry.active_until) ? entry.active_until : '',
+    cap: Number.isInteger(cap) && cap >= 1 && cap <= LAN_MAX_CAP ? cap : LAN_DEFAULT_CAP,
+    note: typeof entry.note === 'string' ? entry.note : '',
+  };
+}
+
+/** '' when the form can be sent, else a plain-words error. */
+function lanValidateDraft(draft, today) {
+  const date = String(draft.date || '');
+  if (!date) return 'Pick an "Active until" date first.';
+  if (!lanIsDate(date)) return "That date isn't valid. Pick one from the calendar.";
+  if (date < today) return 'Pick a date from today onward.';
+  if (date > LAN_MAX_DATE) return 'Pick a date no later than Dec 31, 2099.';
+  const cap = Number(draft.cap);
+  if (!Number.isInteger(cap) || cap < 1 || cap > LAN_MAX_CAP) return 'Devices must be a number from 1 to 5.';
+  if (String(draft.note || '').trim().length > LAN_MAX_NOTE) return 'The note is too long. Keep it to 200 characters.';
+  return '';
+}
+
+function lanPatchPath(machineId) {
+  return '/subscribers/' + encodeURIComponent(machineId) + '/lan';
+}
+
+/** "Turn on / Save": { path, opts } for api(), or { error }. */
+function lanSaveRequest(machineId, draft, today) {
+  const error = lanValidateDraft(draft, today);
+  if (error) return { error };
+  return {
+    path: lanPatchPath(machineId),
+    opts: {
+      method: 'PATCH',
+      body: JSON.stringify({
+        enabled: true,
+        active_until: String(draft.date),
+        device_cap: Number(draft.cap),
+        note: String(draft.note || '').trim(),
+      }),
+    },
+  };
+}
+
+/** "Turn off": { path, opts } for api(). */
+function lanOffRequest(machineId) {
+  return { path: lanPatchPath(machineId), opts: { method: 'PATCH', body: JSON.stringify({ enabled: false }) } };
+}
+
+function lanRenewalsPath(machineId) {
+  return '/lan/renewals?machineId=' + encodeURIComponent(machineId) + '&limit=50';
+}
+
+/** Text for the Turn off confirm() dialog (plain text, not HTML). */
+function lanOffConfirmText(label, entry, today) {
+  if (entry && lanIsDate(entry.active_until) && entry.active_until < today) {
+    return 'LAN for ' + label + ' already ended on ' + lanFmtDate(entry.active_until) + '. Turn it off anyway?';
+  }
+  return 'LAN for ' + label + ' will end at 11:59 PM tonight (Manila). Continue?';
+}
+
+/** Placeholder while GET /lan is loading or after it failed. */
+function lanPlaceholderHtml(loadState, errorText) {
+  const head = '<div class="lan-head"><span class="feature-name">LAN (Same Wi-Fi)</span></div>';
+  if (loadState === 'error') {
+    return head + '<div class="lan-row"><span class="lan-msg error">LAN status unavailable: ' + escapeHtml(errorText) +
+      '</span> <button class="small" data-lan-action="retry">Retry</button></div>';
+  }
+  return head + '<div class="lan-sub">Loading LAN status…</div>';
+}
+
+/** Check-in log table, newest first. Every API value is escaped. */
+function lanLogHtml(ui) {
+  if (ui.logLoading) return '<div class="muted">Loading check-in log…</div>';
+  if (ui.logError) return '<div class="lan-msg error">' + escapeHtml(ui.logError) + '</div>';
+  const rows = Array.isArray(ui.log) ? ui.log.slice().reverse() : [];
+  if (rows.length === 0) return '<div class="muted">No check-ins yet.</div>';
+  return '<table><thead><tr><th>Time (Manila)</th><th>Status</th><th>Ends (Manila)</th><th>Token</th></tr></thead><tbody>' +
+    rows.map(r => {
+      const status = LAN_LOG_STATUS[r.status] || String(r.status || '');
+      return '<tr><td>' + escapeHtml(lanFmtDateTime(r.time) || String(r.time || '')) + '</td>' +
+        '<td>' + escapeHtml(status) + '</td>' +
+        '<td>' + escapeHtml(r.end ? (lanFmtDateTime(r.end) || String(r.end)) : '—') + '</td>' +
+        '<td class="tok">' + escapeHtml(r.tokenId || '—') + '</td></tr>';
+    }).join('') +
+    '</tbody></table>';
+}
+
+/** The whole LAN section of one card. Every API value is escaped. */
+function lanSectionHtml(entry, ui, draft, nowMs) {
+  const today = manilaDateOf(nowMs);
+  const badge = lanBadge(entry.state);
+  const dis = ui.busy ? ' disabled' : '';
+  const capOptions = [];
+  for (let c = 1; c <= LAN_MAX_CAP; c++) {
+    capOptions.push('<option value="' + c + '"' + (c === Number(draft.cap) ? ' selected' : '') + '>' + c + '</option>');
+  }
+  const quick = LAN_QUICK_MONTHS.map(n =>
+    '<button class="small" data-lan-action="add" data-months="' + n + '"' + dis + '>+' + n + (n === 1 ? ' month' : ' months') + '</button>'
+  ).join('');
+  const checkinTitle = lanFmtDateTime(entry.last_checkin_at);
+  let msg = '';
+  if (ui.error) msg = '<div class="lan-msg error">' + escapeHtml(ui.error) + '</div>';
+  else if (ui.info) msg = '<div class="lan-msg ok">' + escapeHtml(ui.info) + '</div>';
+  return '' +
+    '<div class="lan-head">' +
+      '<span class="feature-name">LAN (Same Wi-Fi)</span>' +
+      '<span class="badge ' + badge.cls + '">' + escapeHtml(badge.text) + '</span>' +
+      '<span class="lan-sub">' + escapeHtml(lanStateText(entry, nowMs)) + '</span>' +
+    '</div>' +
+    '<div class="lan-row">' +
+      '<label class="lan-field">Active until <input type="date" data-lan-field="date" min="' + escapeHtml(today) + '" max="' + LAN_MAX_DATE + '" value="' + escapeHtml(draft.date || '') + '"' + dis + '></label>' +
+      quick +
+    '</div>' +
+    '<div class="lan-row">' +
+      '<label class="lan-field">Devices <select data-lan-field="cap"' + dis + '>' + capOptions.join('') + '</select></label>' +
+      '<input type="text" data-lan-field="note" maxlength="' + LAN_MAX_NOTE + '" placeholder="Note (e.g. ₱500 GCash, Dec 1)" value="' + escapeHtml(draft.note || '') + '"' + dis + '>' +
+    '</div>' +
+    '<div class="lan-row">' +
+      '<button class="primary" data-lan-action="save"' + dis + '>' + (entry.enabled ? 'Save' : 'Turn on') + '</button>' +
+      '<button class="danger" data-lan-action="off"' + (ui.busy || !entry.enabled ? ' disabled' : '') + '>Turn off</button>' +
+      '<span class="lastseen"' + (checkinTitle ? ' title="' + escapeHtml(checkinTitle) + ' (Manila)"' : '') + '>Last check-in: ' + escapeHtml(lanFmtAgo(entry.last_checkin_at, nowMs)) + '</span>' +
+      '<button class="small" data-lan-action="log"' + (ui.logLoading ? ' disabled' : '') + '>' + (ui.logOpen ? 'Hide check-in log' : 'Check-in log') + '</button>' +
+    '</div>' +
+    msg +
+    (ui.logOpen ? '<div class="lan-log">' + lanLogHtml(ui) + '</div>' : '');
+}
+</script>
 
 <script>
 const API = '/api';
@@ -195,14 +492,14 @@ function render() {
           </div>
         </div>
         <div class="features">${featuresHtml}</div>
+        <div class="lan" data-lan-machine="${escapeHtml(sub.machineId)}"></div>
       `;
       listEl.appendChild(card);
+      paintLanEl(card.querySelector('.lan'));
     });
 }
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
+// escapeHtml() lives in the lan-helpers script block above (shared by both blocks).
 
 async function load() {
   setStatus('Loading…');
@@ -211,6 +508,7 @@ async function load() {
     subscribers = body.subscribers || [];
     setStatus(`${subscribers.length} client${subscribers.length === 1 ? '' : 's'}`);
     render();
+    loadLan();
   } catch (err) {
     setStatus('Failed to load: ' + err.message, true);
   }
@@ -349,6 +647,192 @@ listEl.addEventListener('change', async (e) => {
     input.disabled = false;
   }
 });
+
+// --- LAN (Same Wi-Fi) section in each client card ------------------------
+// State per machineId; pure rendering/validation lives in the lan-helpers block.
+
+let lanByMachine = {};        // machineId -> entry from GET /lan
+let lanLoadState = 'loading'; // 'loading' | 'ok' | 'error'
+let lanLoadError = '';
+let lanSkewMs = 0;            // server clock minus this browser's clock
+const lanUi = {};             // machineId -> { busy, error, info, dirty, draft, logOpen, logLoading, logError, log }
+
+function lanNow() { return Date.now() + lanSkewMs; }
+function lanToday() { return manilaDateOf(lanNow()); }
+
+function lanUiFor(mid) {
+  if (!lanUi[mid]) {
+    lanUi[mid] = { busy: false, error: '', info: '', dirty: false, draft: null, logOpen: false, logLoading: false, logError: '', log: null };
+  }
+  return lanUi[mid];
+}
+
+function lanEntryFor(mid) {
+  return lanByMachine[mid] || {
+    machineId: mid, enabled: false, active_until: null, off_since: null, device_cap: null,
+    note: '', last_checkin_at: null, state: 'not_set'
+  };
+}
+
+// Unsaved edits stay in the draft; otherwise the form mirrors the server.
+function lanDraftFor(mid) {
+  const ui = lanUiFor(mid);
+  if (!ui.dirty || !ui.draft) ui.draft = lanDraftFromEntry(lanEntryFor(mid));
+  return ui.draft;
+}
+
+function lanLabelFor(mid) {
+  const sub = subscribers.find(s => s.machineId === mid);
+  const entry = lanByMachine[mid];
+  return (sub && sub.label) || (entry && entry.label) || mid;
+}
+
+function paintLanEl(el) {
+  if (!el) return;
+  const mid = el.getAttribute('data-lan-machine');
+  if (lanLoadState !== 'ok' && !lanByMachine[mid]) {
+    el.innerHTML = lanPlaceholderHtml(lanLoadState, lanLoadError);
+    return;
+  }
+  el.innerHTML = lanSectionHtml(lanEntryFor(mid), lanUiFor(mid), lanDraftFor(mid), lanNow());
+}
+
+// Matches by attribute value (not a CSS selector) so odd machine IDs can't break the lookup.
+function paintLan(mid) {
+  listEl.querySelectorAll('[data-lan-machine]').forEach(el => {
+    if (el.getAttribute('data-lan-machine') === mid) paintLanEl(el);
+  });
+}
+
+function paintAllLan() {
+  listEl.querySelectorAll('[data-lan-machine]').forEach(paintLanEl);
+}
+
+function lanApplyServerTime(serverTime) {
+  const ms = typeof serverTime === 'string' ? Date.parse(serverTime) : NaN;
+  if (Number.isFinite(ms)) lanSkewMs = ms - Date.now();
+}
+
+async function fetchLanList() {
+  const body = await api('/lan');
+  if (!body || !Array.isArray(body.lan)) throw new Error('Unexpected reply from the server');
+  lanApplyServerTime(body.serverTime);
+  return body.lan;
+}
+
+async function loadLan() {
+  if (lanLoadState === 'error') { lanLoadState = 'loading'; paintAllLan(); }
+  try {
+    const list = await fetchLanList();
+    lanByMachine = {};
+    list.forEach(e => { lanByMachine[e.machineId] = e; });
+    lanLoadState = 'ok';
+  } catch (err) {
+    lanLoadState = 'error';
+    lanLoadError = lanFriendlyError(err.message);
+  }
+  paintAllLan();
+}
+
+// Re-reads GET /lan and updates only this machine's entry (and its log if open).
+async function lanRefreshOne(mid) {
+  try {
+    const list = await fetchLanList();
+    const fresh = list.find(e => e.machineId === mid);
+    if (fresh) lanByMachine[mid] = fresh;
+  } catch (_) { /* keep the PATCH response already applied */ }
+  if (lanUiFor(mid).logOpen) await lanLoadLog(mid);
+}
+
+async function lanSend(mid, req, okText) {
+  const ui = lanUiFor(mid);
+  ui.busy = true; ui.error = ''; ui.info = '';
+  paintLan(mid);
+  try {
+    const body = await api(req.path, req.opts);
+    if (body && body.lan) {
+      lanByMachine[mid] = Object.assign({}, lanEntryFor(mid), body.lan, { state: body.state });
+    }
+    ui.dirty = false;
+    ui.info = okText;
+    await lanRefreshOne(mid);
+  } catch (err) {
+    ui.error = lanFriendlyError(err.message);
+  } finally {
+    ui.busy = false;
+    paintLan(mid);
+  }
+}
+
+function lanSave(mid) {
+  const ui = lanUiFor(mid);
+  const entry = lanEntryFor(mid);
+  const req = lanSaveRequest(mid, lanDraftFor(mid), lanToday());
+  if (req.error) { ui.error = req.error; ui.info = ''; paintLan(mid); return; }
+  lanSend(mid, req, entry.enabled ? 'Saved.' : 'LAN turned on.');
+}
+
+function lanOff(mid) {
+  if (!confirm(lanOffConfirmText(lanLabelFor(mid), lanEntryFor(mid), lanToday()))) return;
+  lanSend(mid, lanOffRequest(mid), 'LAN turned off. It ends at 11:59 PM tonight (Manila).');
+}
+
+function lanQuickAdd(mid, months) {
+  const ui = lanUiFor(mid);
+  const draft = lanDraftFor(mid);
+  draft.date = lanExtend(lanEntryFor(mid).active_until, lanToday(), months);
+  ui.dirty = true; ui.error = ''; ui.info = '';
+  paintLan(mid);
+}
+
+async function lanLoadLog(mid) {
+  const ui = lanUiFor(mid);
+  ui.logLoading = true; ui.logError = '';
+  paintLan(mid);
+  try {
+    const body = await api(lanRenewalsPath(mid));
+    ui.log = (body && Array.isArray(body.renewals)) ? body.renewals : [];
+  } catch (err) {
+    ui.logError = lanFriendlyError(err.message);
+  } finally {
+    ui.logLoading = false;
+    paintLan(mid);
+  }
+}
+
+function lanToggleLog(mid) {
+  const ui = lanUiFor(mid);
+  ui.logOpen = !ui.logOpen;
+  if (ui.logOpen) lanLoadLog(mid); else paintLan(mid);
+}
+
+listEl.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-lan-action]');
+  if (!btn || btn.disabled) return;
+  const action = btn.getAttribute('data-lan-action');
+  if (action === 'retry') { loadLan(); return; }
+  const wrap = btn.closest('[data-lan-machine]');
+  if (!wrap) return;
+  const mid = wrap.getAttribute('data-lan-machine');
+  if (lanUiFor(mid).busy) return;
+  if (action === 'add') lanQuickAdd(mid, Number(btn.getAttribute('data-months')));
+  else if (action === 'save') lanSave(mid);
+  else if (action === 'off') lanOff(mid);
+  else if (action === 'log') lanToggleLog(mid);
+});
+
+function onLanFieldEdit(e) {
+  const field = e.target.closest('[data-lan-field]');
+  if (!field) return;
+  const wrap = field.closest('[data-lan-machine]');
+  if (!wrap) return;
+  const mid = wrap.getAttribute('data-lan-machine');
+  const draft = lanDraftFor(mid);
+  draft[field.getAttribute('data-lan-field')] = field.value;
+  lanUiFor(mid).dirty = true;
+}
+listEl.addEventListener('input', onLanFieldEdit);
+listEl.addEventListener('change', onLanFieldEdit);
 
 searchEl.addEventListener('input', render);
 
