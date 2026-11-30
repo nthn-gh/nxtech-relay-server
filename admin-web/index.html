@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NXTech · Feature Manager</title>
+<style>
+  :root{
+    --bg:#0b1220; --panel:#111a2e; --panel-2:#16213a; --border:#233150;
+    --text:#e7ecf7; --muted:#8ea0c4; --accent:#3b82f6; --accent-2:#60a5fa;
+    --green:#22c55e; --red:#ef4444; --amber:#f59e0b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:24px 16px 64px}
+  .wrap{max-width:880px;margin:0 auto}
+  header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:20px}
+  h1{font-size:20px;margin:0;font-weight:600}
+  h1 span{color:var(--muted);font-weight:400}
+  .toolbar{display:flex;gap:8px;flex-wrap:wrap}
+  input[type=text]{background:var(--panel);border:1px solid var(--border);color:var(--text);padding:9px 12px;border-radius:8px;font-size:14px;outline:none}
+  input[type=text]:focus{border-color:var(--accent)}
+  button{cursor:pointer;border-radius:8px;border:1px solid var(--border);background:var(--panel-2);color:var(--text);padding:9px 14px;font-size:14px;font-weight:500}
+  button:hover{border-color:var(--accent)}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.primary:hover{background:var(--accent-2)}
+  button.danger{color:var(--red)}
+  button:disabled{opacity:.5;cursor:default}
+  #status{font-size:13px;color:var(--muted);margin-bottom:16px;min-height:18px}
+  #status.error{color:var(--red)}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px 18px;margin-bottom:12px}
+  .card-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+  .label{font-size:16px;font-weight:600}
+  .notes{color:var(--muted);font-size:13px;margin-top:2px}
+  .meta{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+  .mid{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--muted);background:var(--panel-2);padding:3px 8px;border-radius:6px}
+  .added{font-size:12px;color:var(--muted)}
+  .copybtn{font-size:11px;padding:3px 8px;border-radius:6px}
+  .features{display:flex;gap:20px;margin-top:14px;flex-wrap:wrap}
+  .feature{display:flex;align-items:center;gap:10px}
+  .feature-name{font-size:13px;color:var(--muted);min-width:100px}
+  .switch{position:relative;width:44px;height:24px;flex-shrink:0}
+  .switch input{opacity:0;width:0;height:0}
+  .slider{position:absolute;inset:0;background:#374151;border-radius:24px;transition:.15s;cursor:pointer}
+  .slider:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.15s}
+  input:checked + .slider{background:var(--green)}
+  input:checked + .slider:before{transform:translateX(20px)}
+  input:disabled + .slider{opacity:.5;cursor:default}
+  .card-actions{display:flex;gap:8px}
+  .empty{color:var(--muted);text-align:center;padding:40px 0}
+  .addform{background:var(--panel);border:1px solid var(--accent);border-radius:12px;padding:16px 18px;margin-bottom:16px;display:none}
+  .addform.open{display:block}
+  .addform .row{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+  .addform input[type=text]{flex:1;min-width:160px}
+  .addform-actions{display:flex;gap:8px;justify-content:flex-end}
+  .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--red);color:#fff;padding:10px 18px;border-radius:8px;font-size:14px;box-shadow:0 4px 16px rgba(0,0,0,.3);display:none;z-index:10}
+  .section{margin-top:36px}
+  .section-title{font-size:15px;font-weight:600;margin:0 0 4px}
+  .section-sub{font-size:13px;color:var(--muted);margin:0 0 14px}
+  .badge{display:inline-block;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.03em;padding:2px 8px;border-radius:999px;background:rgba(59,130,246,.15);color:var(--accent-2)}
+  .lastseen{font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>NXTech <span>· Feature Manager</span></h1>
+    <div class="toolbar">
+      <input type="text" id="search" placeholder="Search clients...">
+      <button class="primary" id="addBtn">+ Add Client</button>
+    </div>
+  </header>
+
+  <div id="status">Loading…</div>
+
+  <div class="addform" id="addForm">
+    <div class="row">
+      <input type="text" id="f-machineId" placeholder="Machine ID">
+      <input type="text" id="f-label" placeholder="Client label / shop name">
+    </div>
+    <div class="row">
+      <input type="text" id="f-notes" placeholder="Notes (e.g. billing day, GCash confirmed)">
+    </div>
+    <div class="addform-actions">
+      <button id="f-cancel">Cancel</button>
+      <button class="primary" id="f-save">Add Client</button>
+    </div>
+  </div>
+
+  <div id="list"></div>
+
+  <div class="section">
+    <div class="section-title">Premium Shops · Resume Builder</div>
+    <div class="section-sub">Auto-granted to every Premium-tier shop. Toggle OFF to cut off resume generation for one shop without touching its license tier.</div>
+    <div id="shopsStatus" style="font-size:13px;color:var(--muted);margin-bottom:16px;min-height:18px">Loading…</div>
+    <div id="shopsList"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const API = '/api';
+const FEATURES = [
+  { key: 'remote_access', label: 'Remote Access' },
+  { key: 'mobile_data', label: 'Mobile Data' },
+];
+
+let subscribers = [];
+
+const listEl = document.getElementById('list');
+const statusEl = document.getElementById('status');
+const searchEl = document.getElementById('search');
+const toastEl = document.getElementById('toast');
+const addForm = document.getElementById('addForm');
+
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.style.display = 'block';
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => { toastEl.style.display = 'none'; }, 4000);
+}
+
+function setStatus(msg, isError) {
+  statusEl.textContent = msg || '';
+  statusEl.className = isError ? 'error' : '';
+}
+
+async function api(path, opts) {
+  const res = await fetch(API + path, Object.assign({
+    headers: { 'Content-Type': 'application/json' }
+  }, opts));
+  let body = null;
+  try { body = await res.json(); } catch (_) {}
+  if (!res.ok) {
+    const msg = (body && body.error) ? body.error : ('HTTP ' + res.status);
+    throw new Error(msg);
+  }
+  return body;
+}
+
+function fmtDate(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  } catch (_) { return iso; }
+}
+
+function render() {
+  const q = searchEl.value.trim().toLowerCase();
+  const filtered = subscribers.filter(s =>
+    !q ||
+    (s.label || '').toLowerCase().includes(q) ||
+    (s.notes || '').toLowerCase().includes(q) ||
+    (s.machineId || '').toLowerCase().includes(q)
+  );
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = '<div class="empty">No clients found.</div>';
+    return;
+  }
+
+  listEl.innerHTML = '';
+  filtered
+    .slice()
+    .sort((a, b) => (a.label || '').localeCompare(b.label || ''))
+    .forEach(sub => {
+      const card = document.createElement('div');
+      card.className = 'card';
+
+      const featuresHtml = FEATURES.map(f => {
+        const checked = !!(sub.features && sub.features[f.key]);
+        return `
+          <div class="feature">
+            <span class="feature-name">${f.label}</span>
+            <label class="switch">
+              <input type="checkbox" data-machine="${sub.machineId}" data-feature="${f.key}" ${checked ? 'checked' : ''}>
+              <span class="slider"></span>
+            </label>
+          </div>`;
+      }).join('');
+
+      card.innerHTML = `
+        <div class="card-top">
+          <div>
+            <div class="label">${escapeHtml(sub.label || '(no label)')}</div>
+            ${sub.notes ? `<div class="notes">${escapeHtml(sub.notes)}</div>` : ''}
+            <div class="meta">
+              <span class="mid">${escapeHtml(sub.machineId)}</span>
+              <button class="copybtn" data-copy="${escapeHtml(sub.machineId)}">Copy</button>
+              <span class="added">Added ${fmtDate(sub.addedAt)}</span>
+            </div>
+          </div>
+          <div class="card-actions">
+            <button class="danger" data-remove="${sub.machineId}">Remove</button>
+          </div>
+        </div>
+        <div class="features">${featuresHtml}</div>
+      `;
+      listEl.appendChild(card);
+    });
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function load() {
+  setStatus('Loading…');
+  try {
+    const body = await api('/subscribers');
+    subscribers = body.subscribers || [];
+    setStatus(`${subscribers.length} client${subscribers.length === 1 ? '' : 's'}`);
+    render();
+  } catch (err) {
+    setStatus('Failed to load: ' + err.message, true);
+  }
+}
+
+// --- Premium Shops / Resume Builder section ---------------------------
+
+let shops = [];
+const shopsListEl = document.getElementById('shopsList');
+const shopsStatusEl = document.getElementById('shopsStatus');
+
+function setShopsStatus(msg, isError) {
+  shopsStatusEl.textContent = msg || '';
+  shopsStatusEl.style.color = isError ? 'var(--red)' : 'var(--muted)';
+}
+
+function fmtDateTime(iso) {
+  if (!iso) return 'never';
+  try {
+    return new Date(iso).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  } catch (_) { return iso; }
+}
+
+function renderShops() {
+  if (shops.length === 0) {
+    shopsListEl.innerHTML = '<div class="empty">No Premium shops registered yet.</div>';
+    return;
+  }
+  shopsListEl.innerHTML = '';
+  shops
+    .slice()
+    .sort((a, b) => (a.shop_name || '').localeCompare(b.shop_name || ''))
+    .forEach(shop => {
+      const card = document.createElement('div');
+      card.className = 'card';
+      const checked = !!shop.resume_builder_enabled;
+      card.innerHTML = `
+        <div class="card-top">
+          <div>
+            <div class="label">${escapeHtml(shop.shop_name || '(unnamed shop)')} <span class="badge">${escapeHtml(shop.tier)}</span></div>
+            <div class="meta">
+              <span class="mid">${escapeHtml(shop.machine_id || '')}</span>
+              <span class="lastseen">Last seen ${fmtDateTime(shop.last_seen_at)}</span>
+            </div>
+          </div>
+        </div>
+        <div class="features">
+          <div class="feature">
+            <span class="feature-name">Resume Builder</span>
+            <label class="switch">
+              <input type="checkbox" data-shop-id="${shop.id}" ${checked ? 'checked' : ''}>
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+      `;
+      shopsListEl.appendChild(card);
+    });
+}
+
+async function loadShops() {
+  setShopsStatus('Loading…');
+  try {
+    const body = await api('/shops');
+    shops = body.shops || [];
+    setShopsStatus(`${shops.length} Premium shop${shops.length === 1 ? '' : 's'}`);
+    renderShops();
+  } catch (err) {
+    setShopsStatus('Failed to load: ' + err.message, true);
+  }
+}
+
+shopsListEl.addEventListener('change', async (e) => {
+  const input = e.target.closest('input[type=checkbox][data-shop-id]');
+  if (!input) return;
+  const shopId = input.getAttribute('data-shop-id');
+  const active = input.checked;
+  input.disabled = true;
+  try {
+    await api('/shops/' + encodeURIComponent(shopId), {
+      method: 'PATCH',
+      body: JSON.stringify({ active })
+    });
+    const shop = shops.find(s => String(s.id) === String(shopId));
+    if (shop) shop.resume_builder_enabled = active ? 1 : 0;
+  } catch (err) {
+    input.checked = !active; // revert
+    showToast('Toggle failed: ' + err.message);
+  } finally {
+    input.disabled = false;
+  }
+});
+
+listEl.addEventListener('click', async (e) => {
+  const copyBtn = e.target.closest('[data-copy]');
+  if (copyBtn) {
+    navigator.clipboard.writeText(copyBtn.getAttribute('data-copy')).then(() => showToast('Copied machine ID'));
+    return;
+  }
+  const removeBtn = e.target.closest('[data-remove]');
+  if (removeBtn) {
+    const machineId = removeBtn.getAttribute('data-remove');
+    const sub = subscribers.find(s => s.machineId === machineId);
+    if (!confirm(`Remove "${sub ? sub.label : machineId}"? This deletes the subscriber record entirely.`)) return;
+    removeBtn.disabled = true;
+    try {
+      await api('/subscribers/' + encodeURIComponent(machineId), { method: 'DELETE' });
+      subscribers = subscribers.filter(s => s.machineId !== machineId);
+      setStatus(`${subscribers.length} client${subscribers.length === 1 ? '' : 's'}`);
+      render();
+    } catch (err) {
+      showToast('Remove failed: ' + err.message);
+      removeBtn.disabled = false;
+    }
+  }
+});
+
+listEl.addEventListener('change', async (e) => {
+  const input = e.target.closest('input[type=checkbox][data-machine]');
+  if (!input) return;
+  const machineId = input.getAttribute('data-machine');
+  const feature = input.getAttribute('data-feature');
+  const active = input.checked;
+  input.disabled = true;
+  try {
+    await api('/subscribers/' + encodeURIComponent(machineId), {
+      method: 'PATCH',
+      body: JSON.stringify({ feature, active })
+    });
+    const sub = subscribers.find(s => s.machineId === machineId);
+    if (sub) { sub.features = sub.features || {}; sub.features[feature] = active; }
+  } catch (err) {
+    input.checked = !active; // revert
+    showToast('Toggle failed: ' + err.message);
+  } finally {
+    input.disabled = false;
+  }
+});
+
+searchEl.addEventListener('input', render);
+
+document.getElementById('addBtn').addEventListener('click', () => {
+  addForm.classList.toggle('open');
+});
+document.getElementById('f-cancel').addEventListener('click', () => {
+  addForm.classList.remove('open');
+  document.getElementById('f-machineId').value = '';
+  document.getElementById('f-label').value = '';
+  document.getElementById('f-notes').value = '';
+});
+document.getElementById('f-save').addEventListener('click', async () => {
+  const machineId = document.getElementById('f-machineId').value.trim();
+  const label = document.getElementById('f-label').value.trim();
+  const notes = document.getElementById('f-notes').value.trim();
+  if (!machineId || !label) {
+    showToast('Machine ID and label are required');
+    return;
+  }
+  const saveBtn = document.getElementById('f-save');
+  saveBtn.disabled = true;
+  try {
+    await api('/subscribers', {
+      method: 'POST',
+      body: JSON.stringify({ machineId, label, notes, features: { remote_access: false, mobile_data: false } })
+    });
+    document.getElementById('f-cancel').click();
+    await load();
+  } catch (err) {
+    showToast('Add failed: ' + err.message);
+  } finally {
+    saveBtn.disabled = false;
+  }
+});
+
+load();
+loadShops();
+</script>
+</body>
+</html>
+
